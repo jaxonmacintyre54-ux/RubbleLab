@@ -5,6 +5,8 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -67,6 +69,25 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         root.addView(crosshair, FrameLayout.LayoutParams(48, 48, Gravity.CENTER))
+
+        val stats = TextView(this).apply {
+            text = "Aim at a block to inspect it"
+            textSize = 12f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(12, 8, 12, 8)
+            setBackgroundColor(0x990D1722.toInt())
+        }
+        val statsParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
+        statsParams.setMargins(0, 12, 12, 0)
+        root.addView(stats, statsParams)
+        val hudHandler = Handler(Looper.getMainLooper())
+        val hudUpdate = object : Runnable {
+            override fun run() {
+                stats.text = renderer.targetStatus()
+                hudHandler.postDelayed(this, 150)
+            }
+        }
+        hudHandler.post(hudUpdate)
 
         fun control(label: String, x: Int, y: Int, moveX: Float, moveZ: Float) {
             val b = Button(this).apply {
@@ -159,6 +180,12 @@ private class CityRenderer : GLSurfaceView.Renderer {
     private var lastTime = System.nanoTime()
 
     fun setMove(x: Float, z: Float) { moveX = x; moveZ = z }
+
+    fun targetStatus(): String {
+        val b = findTarget() ?: return "Aim at a block to inspect it"
+        return "Stress: ${b.stress.toInt()}/100  •  Heat: ${b.heat.toInt()}%  •  Strength: ${b.strength.toInt()}%"
+    }
+
     fun look(dx: Float, dy: Float) {
         yaw += dx
         pitch = (pitch - dy).coerceIn(-75f, 75f)
