@@ -375,34 +375,42 @@ private class CityRenderer : GLSurfaceView.Renderer {
         val minZ = all.filterIndexed { i, _ -> i % 3 == 2 }.minOrNull() ?: 0f
         val maxZ = all.filterIndexed { i, _ -> i % 3 == 2 }.maxOrNull() ?: 1f
         val scale = 7f / maxOf(maxX - minX, maxY - minY, maxZ - minZ, 0.001f)
-        val cx = (minX + maxX) * 0.5f
-        val cy = (minY + maxY) * 0.5f
-        val cz = (minZ + maxZ) * 0.5f
-        importedParts = meshes.mapIndexed { index, part ->
-            val vertices = FloatArray(part.vertices.size) { i ->
-                when (i % 3) {
-                    0 -> (part.vertices[i] - cx) * scale
-                    1 -> (part.vertices[i] - cy) * scale
-                    else -> (part.vertices[i] - cz) * scale
+        val cell = 0.72f
+        val shades = arrayOf(floatArrayOf(0.68f,0.73f,0.79f,1f), floatArrayOf(0.53f,0.61f,0.70f,1f), floatArrayOf(0.78f,0.81f,0.85f,1f))
+        synchronized(blocks) {
+            blocks.clear()
+            importedParts = emptyList()
+            var count = 0
+            for ((index, part) in meshes.withIndex()) {
+                var x0 = Float.POSITIVE_INFINITY; var y0 = Float.POSITIVE_INFINITY; var z0 = Float.POSITIVE_INFINITY
+                var x1 = Float.NEGATIVE_INFINITY; var y1 = Float.NEGATIVE_INFINITY; var z1 = Float.NEGATIVE_INFINITY
+                var i = 0
+                while (i + 2 < part.vertices.size) {
+                    val x = (part.vertices[i] - (minX + maxX) * 0.5f) * scale
+                    val y = (part.vertices[i + 1] - (minY + maxY) * 0.5f) * scale
+                    val z = (part.vertices[i + 2] - (minZ + maxZ) * 0.5f) * scale
+                    x0 = min(x0, x); x1 = max(x1, x)
+                    y0 = min(y0, y); y1 = max(y1, y)
+                    z0 = min(z0, z); z1 = max(z1, z)
+                    i += 3
+                }
+                if (!x0.isFinite() || !y0.isFinite() || !z0.isFinite()) continue
+                val color = shades[index % shades.size]
+                var y = y0
+                while (y <= y1 && count < 900) {
+                    var x = x0
+                    while (x <= x1 && count < 900) {
+                        var z = z0
+                        while (z <= z1 && count < 900) {
+                            blocks.add(Block(x + cell * 0.5f, y + cell * 0.5f, z + cell * 0.5f - 7f, color))
+                            count++
+                            z += cell
+                        }
+                        x += cell
+                    }
+                    y += cell
                 }
             }
-            var bx0 = Float.POSITIVE_INFINITY; var by0 = Float.POSITIVE_INFINITY; var bz0 = Float.POSITIVE_INFINITY
-            var bx1 = Float.NEGATIVE_INFINITY; var by1 = Float.NEGATIVE_INFINITY; var bz1 = Float.NEGATIVE_INFINITY
-            var i = 0
-            while (i + 2 < vertices.size) {
-                bx0 = min(bx0, vertices[i]); bx1 = max(bx1, vertices[i])
-                by0 = min(by0, vertices[i + 1]); by1 = max(by1, vertices[i + 1])
-                bz0 = min(bz0, vertices[i + 2]); bz1 = max(bz1, vertices[i + 2])
-                i += 3
-            }
-            val shades = arrayOf(
-                floatArrayOf(0.68f, 0.73f, 0.79f, 1f),
-                floatArrayOf(0.53f, 0.61f, 0.70f, 1f),
-                floatArrayOf(0.78f, 0.81f, 0.85f, 1f),
-                floatArrayOf(0.48f, 0.55f, 0.63f, 1f)
-            )
-            ImportedPart(part.name, vertices, shades[index % shades.size],
-                bx1 - bx0, by1 - by0, bz1 - bz0)
         }
     }
 
