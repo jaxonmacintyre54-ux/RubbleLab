@@ -169,7 +169,7 @@ class MainActivity : Activity() {
                     val meshes = GlbLoader.load(bytes)
                     runOnUiThread {
                         renderer.setImportedModel(meshes)
-                        android.widget.Toast.makeText(this, "3D model loaded!", android.widget.Toast.LENGTH_LONG).show()
+                        android.widget.Toast.makeText(this, "Analyzed ${meshes.size} separate building parts", android.widget.Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
@@ -231,7 +231,7 @@ private class MoveJoystick(context: android.content.Context, val onMove: (Float,
     }
 }
 
-private data class Block(
+private data class ImportedPart(val name: String, val vertices: FloatArray, val color: FloatArray, val width: Float, val height: Float, val depth: Float)\n\nprivate data class Block(
     var x: Float, var y: Float, var z: Float, val color: FloatArray,
     var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f
 )
@@ -250,7 +250,7 @@ private class CityRenderer : GLSurfaceView.Renderer {
     private lateinit var cube: FloatBuffer
     private val blocks = mutableListOf<Block>()
     private val debris = mutableListOf<Debris>()
-    @Volatile private var importedMeshes: List<FloatArray> = emptyList()
+    @Volatile private var importedParts: List<ImportedPart> = emptyList()
     private var width = 1
     private var height = 1
     private var px = 0f
@@ -264,9 +264,9 @@ private class CityRenderer : GLSurfaceView.Renderer {
 
     fun setMove(x: Float, z: Float) { moveX = x; moveZ = z }
 
-    fun setImportedModel(meshes: List<FloatArray>) {
-        val all = meshes.flatMap { it.asIterable() }
-        if (all.isEmpty()) return
+    fun setImportedModel(meshes: List<GlbPart>) {
+        if (meshes.isEmpty()) return
+        val all = meshes.flatMap { it.vertices.asIterable() }
         val minX = all.filterIndexed { i, _ -> i % 3 == 0 }.minOrNull() ?: 0f
         val maxX = all.filterIndexed { i, _ -> i % 3 == 0 }.maxOrNull() ?: 1f
         val minY = all.filterIndexed { i, _ -> i % 3 == 1 }.minOrNull() ?: 0f
@@ -274,9 +274,34 @@ private class CityRenderer : GLSurfaceView.Renderer {
         val minZ = all.filterIndexed { i, _ -> i % 3 == 2 }.minOrNull() ?: 0f
         val maxZ = all.filterIndexed { i, _ -> i % 3 == 2 }.maxOrNull() ?: 1f
         val scale = 7f / maxOf(maxX - minX, maxY - minY, maxZ - minZ, 0.001f)
-        val cx = (minX + maxX) * 0.5f; val cy = (minY + maxY) * 0.5f; val cz = (minZ + maxZ) * 0.5f
-        importedMeshes = meshes.map { mesh ->
-            FloatArray(mesh.size) { i -> when (i % 3) { 0 -> (mesh[i] - cx) * scale; 1 -> (mesh[i] - cy) * scale; else -> (mesh[i] - cz) * scale } }
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val cz = (minZ + maxZ) * 0.5f
+        importedParts = meshes.mapIndexed { index, part ->
+            val vertices = FloatArray(part.vertices.size) { i ->
+                when (i % 3) {
+                    0 -> (part.vertices[i] - cx) * scale
+                    1 -> (part.vertices[i] - cy) * scale
+                    else -> (part.vertices[i] - cz) * scale
+                }
+            }
+            var bx0 = Float.POSITIVE_INFINITY; var by0 = Float.POSITIVE_INFINITY; var bz0 = Float.POSITIVE_INFINITY
+            var bx1 = Float.NEGATIVE_INFINITY; var by1 = Float.NEGATIVE_INFINITY; var bz1 = Float.NEGATIVE_INFINITY
+            var i = 0
+            while (i + 2 < vertices.size) {
+                bx0 = min(bx0, vertices[i]); bx1 = max(bx1, vertices[i])
+                by0 = min(by0, vertices[i + 1]); by1 = max(by1, vertices[i + 1])
+                bz0 = min(bz0, vertices[i + 2]); bz1 = max(bz1, vertices[i + 2])
+                i += 3
+            }
+            val shades = arrayOf(
+                floatArrayOf(0.68f, 0.73f, 0.79f, 1f),
+                floatArrayOf(0.53f, 0.61f, 0.70f, 1f),
+                floatArrayOf(0.78f, 0.81f, 0.85f, 1f),
+                floatArrayOf(0.48f, 0.55f, 0.63f, 1f)
+            )
+            ImportedPart(part.name, vertices, shades[index % shades.size],
+                bx1 - bx0, by1 - by0, bz1 - bz0)
         }
     }
 
@@ -474,17 +499,17 @@ private class CityRenderer : GLSurfaceView.Renderer {
             }
             debris.forEach { drawCube(it.x, it.y, it.z, 0.28f, 0.28f, 0.28f, it.color) }
         }
-        importedMeshes.forEach { drawImportedMesh(it) }
+        importedParts.forEach { drawImportedMesh(it.vertices, it.color) }
     }
 
-    private fun drawImportedMesh(vertices: FloatArray) {
+    private fun drawImportedMesh(vertices: FloatArray, color: FloatArray) {
         val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         buffer.put(vertices).position(0)
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, 0f, 0.05f, -7f)
         Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
         GLES20.glUniformMatrix4fv(matrixHandle, 1, false, mvp, 0)
-        GLES20.glUniform4fv(colorHandle, 1, floatArrayOf(0.72f, 0.76f, 0.82f, 1f), 0)
+        GLES20.glUniform4fv(colorHandle, 1, color, 0)
         GLES20.glEnableVertexAttribArray(positionHandle)
         GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertices.size / 3)
