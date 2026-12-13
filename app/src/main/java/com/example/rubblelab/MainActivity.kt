@@ -335,7 +335,7 @@ private data class RealBuilding(val x: Float, val z: Float, val width: Float, va
 private data class Block(
     var x: Float, var y: Float, var z: Float, val color: FloatArray,
     var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f,
-    val mass: Float = 1f, var tension: Float = 0f, var fallVelocity: Float = 0f, var hasSupport: Boolean = false
+    val mass: Float = 1f, var tension: Float = 0f, var fallVelocity: Float = 0f, var velocityX: Float = 0f, var velocityZ: Float = 0f, var hasSupport: Boolean = false
 )
 private data class Debris(var x: Float, var y: Float, var z: Float, var vx: Float, var vy: Float, var vz: Float, var life: Float, val color: FloatArray)
 
@@ -619,8 +619,21 @@ private class CityRenderer : GLSurfaceView.Renderer {
         Matrix.setLookAtM(view, 0, px, py, pz, px + fx, py + fy, pz + fz, 0f, 1f, 0f)
         Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
 
-        drawCube(0f, -0.35f, -2f, 80f, 0.5f, 80f, floatArrayOf(0.34f,0.37f,0.38f,1f))
+        drawCube(0f, -0.35f, -2f, 80f, 0.5f, 80f, floatArrayOf(0.29f,0.31f,0.32f,1f))
         synchronized(blocks) {
+            // Cheap real-time contact shadows: each shadow follows its block and
+            // stretches slightly with height to suggest a consistent light direction.
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            blocks.forEach {
+                val shadowSize = (0.72f + it.y * 0.055f).coerceIn(0.72f, 1.65f)
+                val shadowX = it.x + it.y * 0.16f
+                val shadowZ = it.z + it.y * 0.10f
+                drawCube(shadowX, -0.085f, shadowZ, shadowSize, 0.012f, shadowSize * 0.78f, floatArrayOf(0.025f,0.028f,0.03f,0.30f))
+            }
+            GLES20.glDepthMask(true)
+            GLES20.glDisable(GLES20.GL_BLEND)
             blocks.forEach {
                 val glow = (it.heat / 100f).coerceIn(0f, 1f)
                 val loadGlow = ((it.tension - 1f) / 9f).coerceIn(0f, 1f)
@@ -672,13 +685,30 @@ private class CityRenderer : GLSurfaceView.Renderer {
                 if (b.tension > 8.5f) b.stress = (b.stress + (b.tension - 8.5f) * 2.8f * dt).coerceAtMost(120f)
                 if (b.stress >= 100f || b.strength <= 0f) { blockIterator.remove(); spawnDebris(b) }
             }
+            // Integrate block motion with gravity, air damping, and ground contact.
             for (b in blocks) {
                 if (!b.hasSupport) {
-                    b.fallVelocity = (b.fallVelocity - 9.8f * dt).coerceAtLeast(-14f)
+                    b.fallVelocity = (b.fallVelocity - 9.8f * dt).coerceAtLeast(-18f)
                     b.y += b.fallVelocity * dt
-                    if (b.y < 0.5f) { b.y = 0.5f; b.fallVelocity = 0f }
-                } else b.fallVelocity = 0f
+                    b.x += b.velocityX * dt
+                    b.z += b.velocityZ * dt
+                    b.velocityX *= kotlin.math.exp(-1.8f * dt)
+                    b.velocityZ *= kotlin.math.exp(-1.8f * dt)
+                    if (b.y < 0.5f) {
+                        b.y = 0.5f
+                        if (b.fallVelocity < -1.0f) {
+                            b.fallVelocity *= -0.12f
+                            b.velocityX *= 0.72f
+                            b.velocityZ *= 0.72f
+                        } else b.fallVelocity = 0f
+                    }
+                } else {
+                    b.fallVelocity = 0f
+                    b.velocityX *= kotlin.math.exp(-5f * dt)
+                    b.velocityZ *= kotlin.math.exp(-5f * dt)
+                }
             }
+            resolveBlockCollisions()
             val iterator = debris.iterator()
             while (iterator.hasNext()) {
                 val d = iterator.next()
@@ -687,6 +717,83 @@ private class CityRenderer : GLSurfaceView.Renderer {
                 if (d.y < 0.15f) { d.y = 0.15f; d.vy *= -0.28f; d.vx *= 0.75f; d.vz *= 0.75f }
                 d.life -= dt
                 if (d.life <= 0f) iterator.remove()
+            }
+        }
+    }
+
+    // Spatial buckets keep block collision checks efficient on large scenes.
+    private fun resolveBlockCollisions() {
+        if (blocks.size < 2) return
+        val buckets = HashMap<Long, MutableList<Int>>()
+        fun key(x: Int, z: Int): Long = (x.toLong() shl 32) xor (z.toLong() and 0xffffffffL)
+        for (i in blocks.indices) {
+            val b = blocks[i]
+            val gx = kotlin.math.floor(b.x).toInt()
+            val gz = kotlin.math.floor(b.z).toInt()
+            buckets.getOrPut(key(gx, gz)) { ArrayList() }.add(i)
+        }
+        for (i in blocks.indices) {
+            val a = blocks[i]
+            val gx = kotlin.math.floor(a.x).toInt()
+            val gz = kotlin.math.floor(a.z).toInt()
+            for (ox in -1..1) for (oz in -1..1) {
+                val nearby = buckets[key(gx + ox, gz + oz)] ?: continue
+                for (j in nearby) {
+                    if (j <= i) continue
+                    val b = blocks[j]
+                    val dx = b.x - a.x
+                    val dy = b.y - a.y
+                    val dz = b.z - a.z
+                    val overlapX = 0.96f - kotlin.math.abs(dx)
+                    val overlapY = 1.0f - kotlin.math.abs(dy)
+                    val overlapZ = 0.96f - kotlin.math.abs(dz)
+                    if (overlapX <= 0f || overlapY <= 0f || overlapZ <= 0f) continue
+
+                    // Resolve along the shallowest overlap axis, like two solid boxes.
+                    val invA = if (a.hasSupport && a.fallVelocity == 0f) 0.12f else 1f
+                    val invB = if (b.hasSupport && b.fallVelocity == 0f) 0.12f else 1f
+                    val invSum = invA + invB
+                    if (overlapY <= overlapX && overlapY <= overlapZ) {
+                        val sign = if (dy >= 0f) 1f else -1f
+                        val correction = overlapY + 0.001f
+                        a.y -= sign * correction * (invA / invSum)
+                        b.y += sign * correction * (invB / invSum)
+                        val relative = (b.fallVelocity - a.fallVelocity) * sign
+                        if (relative < 0f) {
+                            val impulse = -(1.12f * relative) / invSum
+                            a.fallVelocity -= sign * impulse * invA
+                            b.fallVelocity += sign * impulse * invB
+                        }
+                        if (kotlin.math.abs(a.fallVelocity) < 0.35f) a.fallVelocity = 0f
+                        if (kotlin.math.abs(b.fallVelocity) < 0.35f) b.fallVelocity = 0f
+                    } else if (overlapX <= overlapZ) {
+                        val sign = if (dx >= 0f) 1f else -1f
+                        val correction = overlapX + 0.001f
+                        a.x -= sign * correction * (invA / invSum)
+                        b.x += sign * correction * (invB / invSum)
+                        val relative = (b.velocityX - a.velocityX) * sign
+                        if (relative < 0f) {
+                            val impulse = -(1.08f * relative) / invSum
+                            a.velocityX -= sign * impulse * invA
+                            b.velocityX += sign * impulse * invB
+                        }
+                        a.velocityZ *= 0.94f
+                        b.velocityZ *= 0.94f
+                    } else {
+                        val sign = if (dz >= 0f) 1f else -1f
+                        val correction = overlapZ + 0.001f
+                        a.z -= sign * correction * (invA / invSum)
+                        b.z += sign * correction * (invB / invSum)
+                        val relative = (b.velocityZ - a.velocityZ) * sign
+                        if (relative < 0f) {
+                            val impulse = -(1.08f * relative) / invSum
+                            a.velocityZ -= sign * impulse * invA
+                            b.velocityZ += sign * impulse * invB
+                        }
+                        a.velocityX *= 0.94f
+                        b.velocityX *= 0.94f
+                    }
+                }
             }
         }
     }
