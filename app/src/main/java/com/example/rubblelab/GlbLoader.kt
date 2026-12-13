@@ -9,8 +9,10 @@ import java.nio.ByteOrder
  * Supports embedded binary data, float POSITION attributes, and unsigned indices.
  * It intentionally ignores animation, skins, and node transforms.
  */
+data class GlbPart(val name: String, val vertices: FloatArray)
+
 object GlbLoader {
-    fun load(bytes: ByteArray): List<FloatArray> {
+    fun load(bytes: ByteArray): List<GlbPart> {
         require(bytes.size >= 20) { "File is too small to be a GLB model." }
         val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         require(data.int == 0x46546C67) { "Not a GLB file." }
@@ -45,7 +47,7 @@ object GlbLoader {
         val views = json.optJSONArray("bufferViews") ?: throw IllegalArgumentException("No model buffer views found.")
         val accessors = json.optJSONArray("accessors") ?: throw IllegalArgumentException("No model accessors found.")
         val meshes = json.optJSONArray("meshes") ?: throw IllegalArgumentException("No meshes found.")
-        val result = mutableListOf<FloatArray>()
+        val result = mutableListOf<GlbPart>()
 
         fun accessorBytes(accessorIndex: Int): Pair<JSONObject, Int> {
             val accessor = accessors.getJSONObject(accessorIndex)
@@ -55,6 +57,7 @@ object GlbLoader {
         }
 
         for (mi in 0 until meshes.length()) {
+            val meshName = meshes.getJSONObject(mi).optString("name", "Building part ${mi + 1}")
             val primitives = meshes.getJSONObject(mi).optJSONArray("primitives") ?: continue
             for (pi in 0 until primitives.length()) {
                 val primitive = primitives.getJSONObject(pi)
@@ -104,7 +107,7 @@ object GlbLoader {
                     expanded.add(positions[index * 3 + 1])
                     expanded.add(positions[index * 3 + 2])
                 }
-                if (expanded.size >= 9) result.add(expanded.toFloatArray())
+                if (expanded.size >= 9) result.add(GlbPart("$meshName - section ${pi + 1}", expanded.toFloatArray()))
             }
         }
         require(result.isNotEmpty()) { "No supported triangle meshes were found in this GLB." }
