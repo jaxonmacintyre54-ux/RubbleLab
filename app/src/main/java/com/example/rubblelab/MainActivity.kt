@@ -335,7 +335,7 @@ private data class RealBuilding(val x: Float, val z: Float, val width: Float, va
 private data class Block(
     var x: Float, var y: Float, var z: Float, val color: FloatArray,
     var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f,
-    val mass: Float = 1f, var tension: Float = 0f, var fallVelocity: Float = 0f
+    val mass: Float = 1f, var tension: Float = 0f, var fallVelocity: Float = 0f, var hasSupport: Boolean = false
 )
 private data class Debris(var x: Float, var y: Float, var z: Float, var vx: Float, var vy: Float, var vz: Float, var life: Float, val color: FloatArray)
 
@@ -673,11 +673,7 @@ private class CityRenderer : GLSurfaceView.Renderer {
                 if (b.stress >= 100f || b.strength <= 0f) { blockIterator.remove(); spawnDebris(b) }
             }
             for (b in blocks) {
-                val supported = b.y <= 0.58f || blocks.any { other ->
-                    other !== b && other.y < b.y && b.y - other.y in 0.55f..1.3f &&
-                        kotlin.math.abs(other.x - b.x) < 0.88f && kotlin.math.abs(other.z - b.z) < 0.88f
-                }
-                if (!supported) {
+                if (!b.hasSupport) {
                     b.fallVelocity = (b.fallVelocity - 9.8f * dt).coerceAtLeast(-14f)
                     b.y += b.fallVelocity * dt
                     if (b.y < 0.5f) { b.y = 0.5f; b.fallVelocity = 0f }
@@ -696,14 +692,23 @@ private class CityRenderer : GLSurfaceView.Renderer {
     }
 
     private fun recalculateTension() {
-        val ordered = blocks.sortedByDescending { it.y }
-        val loads = HashMap<Block, Float>(ordered.size)
-        for (upper in ordered) {
+        val ascending = blocks.sortedBy { it.y }
+        for (block in ascending) {
+            block.hasSupport = block.y <= 0.58f || ascending.any { lower ->
+                lower !== block && lower.y < block.y && block.y - lower.y in 0.55f..1.3f &&
+                    kotlin.math.abs(lower.x - block.x) < 0.88f &&
+                    kotlin.math.abs(lower.z - block.z) < 0.88f && lower.hasSupport
+            }
+            block.tension = block.mass
+        }
+        val loads = java.util.IdentityHashMap<Block, Float>()
+        for (upper in ascending.asReversed()) {
             val carried = (loads[upper] ?: 0f) + upper.mass
             upper.tension = carried
-            val supports = blocks.filter { lower ->
+            val supports = ascending.filter { lower ->
                 lower !== upper && lower.y < upper.y && upper.y - lower.y in 0.55f..1.3f &&
-                    kotlin.math.abs(lower.x - upper.x) < 0.88f && kotlin.math.abs(lower.z - upper.z) < 0.88f
+                    kotlin.math.abs(lower.x - upper.x) < 0.88f &&
+                    kotlin.math.abs(lower.z - upper.z) < 0.88f && lower.hasSupport
             }
             if (supports.isNotEmpty()) {
                 val share = carried / supports.size
