@@ -231,7 +231,9 @@ private class MoveJoystick(context: android.content.Context, val onMove: (Float,
     }
 }
 
-private data class ImportedPart(val name: String, val vertices: FloatArray, val color: FloatArray, val width: Float, val height: Float, val depth: Float)\n\nprivate data class Block(
+private data class ImportedPart(val name: String, val vertices: FloatArray, val color: FloatArray, val width: Float, val height: Float, val depth: Float)
+
+private data class Block(
     var x: Float, var y: Float, var z: Float, val color: FloatArray,
     var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f
 )
