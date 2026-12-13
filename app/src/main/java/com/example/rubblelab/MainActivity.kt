@@ -92,13 +92,22 @@ class MainActivity : Activity() {
         control("RIGHT", 164, 67, 1f, 0f)
 
         val pulse = Button(this).apply {
-            text = "ENERGY PULSE"
+            text = "STRESS PULSE"
             textSize = 12f
             setOnClickListener { renderer.pulse() }
         }
-        val pulseParams = FrameLayout.LayoutParams(160, 64, Gravity.BOTTOM or Gravity.END)
-        pulseParams.setMargins(0, 0, 18, 18)
+        val pulseParams = FrameLayout.LayoutParams(150, 58, Gravity.BOTTOM or Gravity.END)
+        pulseParams.setMargins(0, 0, 18, 84)
         root.addView(pulse, pulseParams)
+
+        val heat = Button(this).apply {
+            text = "HEAT FIELD"
+            textSize = 12f
+            setOnClickListener { renderer.ignite() }
+        }
+        val heatParams = FrameLayout.LayoutParams(150, 58, Gravity.BOTTOM or Gravity.END)
+        heatParams.setMargins(0, 0, 18, 18)
+        root.addView(heat, heatParams)
 
         val hint = TextView(this).apply {
             text = "Drag screen to look around  •  Move with pad  •  Pulse breaks nearby blocks"
@@ -119,7 +128,10 @@ class MainActivity : Activity() {
     }
 }
 
-private data class Block(var x: Float, var y: Float, var z: Float, val color: FloatArray)
+private data class Block(
+    var x: Float, var y: Float, var z: Float, val color: FloatArray,
+    var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f
+)
 private data class Debris(var x: Float, var y: Float, var z: Float, var vx: Float, var vy: Float, var vz: Float, var life: Float, val color: FloatArray)
 
 private class CityRenderer : GLSurfaceView.Renderer {
@@ -152,15 +164,15 @@ private class CityRenderer : GLSurfaceView.Renderer {
         pitch = (pitch - dy).coerceIn(-75f, 75f)
     }
 
-    fun pulse() {
-        var chosen: Block? = null
-        var bestAlong = 24f
+    private fun findTarget(maxDistance: Float = 24f): Block? {
         val fx = sin(Math.toRadians(yaw.toDouble())).toFloat()
         val fz = -cos(Math.toRadians(yaw.toDouble())).toFloat()
         val cp = cos(Math.toRadians(pitch.toDouble())).toFloat()
         val dx = fx * cp
         val dy = sin(Math.toRadians(pitch.toDouble())).toFloat()
         val dz = fz * cp
+        var chosen: Block? = null
+        var bestAlong = maxDistance
         synchronized(blocks) {
             for (b in blocks) {
                 val rx = b.x - px
@@ -177,20 +189,47 @@ private class CityRenderer : GLSurfaceView.Renderer {
                     }
                 }
             }
-            chosen?.let { b ->
-                blocks.remove(b)
-                repeat(7) {
-                    debris.add(Debris(
-                        b.x + (Math.random().toFloat() - 0.5f) * 0.7f,
-                        b.y + (Math.random().toFloat() - 0.5f) * 0.7f,
-                        b.z + (Math.random().toFloat() - 0.5f) * 0.7f,
-                        (Math.random().toFloat() - 0.5f) * 5f,
-                        Math.random().toFloat() * 4f,
-                        (Math.random().toFloat() - 0.5f) * 5f,
-                        2.5f, b.color.copyOf()
-                    ))
+        }
+        return chosen
+    }
+
+    fun pulse() {
+        val target = findTarget() ?: return
+        synchronized(blocks) {
+            target.stress = (target.stress + 68f).coerceAtMost(140f)
+            target.strength = (target.strength - 18f).coerceAtLeast(0f)
+            if (target.stress >= 100f || target.strength <= 0f) breakBlock(target)
+        }
+    }
+
+    fun ignite() {
+        val target = findTarget() ?: return
+        synchronized(blocks) {
+            // Fictional gameplay heat field; values are not real material data.
+            for (b in blocks) {
+                val dx = b.x - target.x
+                val dy = b.y - target.y
+                val dz = b.z - target.z
+                val distance = sqrt(dx * dx + dy * dy + dz * dz)
+                if (distance < 3.2f) {
+                    b.heat = max(b.heat, (100f - distance * 22f).coerceAtLeast(25f))
                 }
             }
+        }
+    }
+
+    private fun breakBlock(block: Block) {
+        if (!blocks.remove(block)) return
+        repeat(7) {
+            debris.add(Debris(
+                block.x + (Math.random().toFloat() - 0.5f) * 0.7f,
+                block.y + (Math.random().toFloat() - 0.5f) * 0.7f,
+                block.z + (Math.random().toFloat() - 0.5f) * 0.7f,
+                (Math.random().toFloat() - 0.5f) * 5f,
+                Math.random().toFloat() * 4f,
+                (Math.random().toFloat() - 0.5f) * 5f,
+                2.5f, block.color.copyOf()
+            ))
         }
     }
 
@@ -297,7 +336,16 @@ private class CityRenderer : GLSurfaceView.Renderer {
 
         drawCube(0f, -0.35f, -2f, 80f, 0.5f, 80f, floatArrayOf(0.34f,0.37f,0.38f,1f))
         synchronized(blocks) {
-            blocks.forEach { drawCube(it.x, it.y, it.z, 0.96f, 1f, 0.96f, it.color) }
+            blocks.forEach {
+                val glow = (it.heat / 100f).coerceIn(0f, 1f)
+                val tint = floatArrayOf(
+                    (it.color[0] + 0.45f * glow).coerceAtMost(1f),
+                    (it.color[1] * (1f - 0.45f * glow)).coerceAtLeast(0.12f),
+                    (it.color[2] * (1f - 0.75f * glow)).coerceAtLeast(0.08f),
+                    1f
+                )
+                drawCube(it.x, it.y, it.z, 0.96f, 1f, 0.96f, tint)
+            }
             debris.forEach { drawCube(it.x, it.y, it.z, 0.28f, 0.28f, 0.28f, it.color) }
         }
     }
@@ -311,6 +359,30 @@ private class CityRenderer : GLSurfaceView.Renderer {
         px += (sin(yr).toFloat() * forward + cos(yr).toFloat() * side) * speed
         pz += (-cos(yr).toFloat() * forward + sin(yr).toFloat() * side) * speed
         synchronized(blocks) {
+            val blockIterator = blocks.iterator()
+            while (blockIterator.hasNext()) {
+                val b = blockIterator.next()
+                if (b.heat > 0f) {
+                    b.heat = (b.heat - 7f * dt).coerceAtLeast(0f)
+                    // Abstract heat gradually weakens the block in this game.
+                    b.strength = (b.strength - b.heat * 0.055f * dt).coerceAtLeast(0f)
+                    b.stress = (b.stress + b.heat * 0.018f * dt).coerceAtMost(120f)
+                }
+                if (b.stress >= 100f || b.strength <= 0f) {
+                    blockIterator.remove()
+                    repeat(7) {
+                        debris.add(Debris(
+                            b.x + (Math.random().toFloat() - 0.5f) * 0.7f,
+                            b.y + (Math.random().toFloat() - 0.5f) * 0.7f,
+                            b.z + (Math.random().toFloat() - 0.5f) * 0.7f,
+                            (Math.random().toFloat() - 0.5f) * 5f,
+                            Math.random().toFloat() * 4f,
+                            (Math.random().toFloat() - 0.5f) * 5f,
+                            2.5f, b.color.copyOf()
+                        ))
+                    }
+                }
+            }
             val iterator = debris.iterator()
             while (iterator.hasNext()) {
                 val d = iterator.next()
