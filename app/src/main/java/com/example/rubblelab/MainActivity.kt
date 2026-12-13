@@ -1,6 +1,7 @@
 package com.example.rubblelab
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -14,6 +15,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
+import android.text.InputType
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.nio.ByteBuffer
@@ -26,6 +29,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 class MainActivity : Activity() {
     private lateinit var renderer: CityRenderer
@@ -100,13 +106,13 @@ class MainActivity : Activity() {
         root.addView(joystick, joystickParams)
 
         val fire = Button(this).apply {
-            text = "FIRE"
-            textSize = 15f
-            alpha = 0.92f
+            text = "SHOOT"
+            textSize = 19f
+            alpha = 0.96f
             setOnClickListener { renderer.pulse() }
         }
-        val fireParams = FrameLayout.LayoutParams(142, 64, Gravity.BOTTOM or Gravity.END)
-        fireParams.setMargins(0, 0, 18, 94)
+        val fireParams = FrameLayout.LayoutParams(184, 84, Gravity.BOTTOM or Gravity.END)
+        fireParams.setMargins(0, 0, 178, 22)
         root.addView(fire, fireParams)
 
         val heat = Button(this).apply {
@@ -117,6 +123,15 @@ class MainActivity : Activity() {
         val heatParams = FrameLayout.LayoutParams(142, 54, Gravity.BOTTOM or Gravity.END)
         heatParams.setMargins(0, 0, 18, 24)
         root.addView(heat, heatParams)
+
+        val realBuildings = Button(this).apply {
+            text = "LOAD REAL BUILDINGS"
+            textSize = 10f
+            setOnClickListener { showPlaceDialog() }
+        }
+        val realParams = FrameLayout.LayoutParams(164, 48, Gravity.TOP or Gravity.START)
+        realParams.setMargins(12, 62, 0, 0)
+        root.addView(realBuildings, realParams)
 
         val loadModel = Button(this).apply {
             text = "LOAD 3D MODEL"
@@ -145,6 +160,89 @@ class MainActivity : Activity() {
         hintParams.topMargin = 12
         root.addView(hint, hintParams)
         setContentView(root)
+    }
+
+    private fun showPlaceDialog() {
+        val input = EditText(this).apply {
+            hint = "Example: downtown Austin"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Load real-world building shapes")
+            .setMessage("Enter a city, neighborhood, or place. Footprints come from OpenStreetMap and are simplified into game blocks.")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Load") { _, _ ->
+                val place = input.text.toString().trim()
+                if (place.isNotEmpty()) loadOpenStreetMapBuildings(place)
+            }
+            .show()
+    }
+
+    private fun loadOpenStreetMapBuildings(place: String) {
+        android.widget.Toast.makeText(this, "Finding buildings…", android.widget.Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                fun request(urlText: String, postBody: String? = null): String {
+                    val connection = URL(urlText).openConnection() as HttpURLConnection
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 25000
+                    connection.setRequestProperty("User-Agent", "RubbleLab/0.1 Android demo")
+                    if (postBody != null) {
+                        connection.requestMethod = "POST"
+                        connection.doOutput = true
+                        connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                        connection.outputStream.use { it.write(postBody.toByteArray(Charsets.UTF_8)) }
+                    }
+                    return try { connection.inputStream.bufferedReader().use { it.readText() } }
+                    finally { connection.disconnect() }
+                }
+                val encoded = URLEncoder.encode(place, "UTF-8")
+                val geo = org.json.JSONArray(request("https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1"))
+                if (geo.length() == 0) throw IllegalArgumentException("Place not found.")
+                val first = geo.getJSONObject(0)
+                val lat = first.getDouble("lat")
+                val lon = first.getDouble("lon")
+                val query = "[out:json][timeout:25];(way[building](around:450,$lat,$lon););out tags bb;"
+                val body = "data=" + URLEncoder.encode(query, "UTF-8")
+                val osm = org.json.JSONObject(request("https://overpass-api.de/api/interpreter", body))
+                val elements = osm.optJSONArray("elements") ?: org.json.JSONArray()
+                val found = ArrayList<RealBuilding>()
+                val metersLon = 111320.0 * kotlin.math.cos(Math.toRadians(lat))
+                for (i in 0 until elements.length()) {
+                    val item = elements.getJSONObject(i)
+                    val bounds = item.optJSONObject("bounds") ?: continue
+                    val minLat = bounds.optDouble("minlat", lat)
+                    val maxLat = bounds.optDouble("maxlat", lat)
+                    val minLon = bounds.optDouble("minlon", lon)
+                    val maxLon = bounds.optDouble("maxlon", lon)
+                    val x = (((minLon + maxLon) * 0.5 - lon) * metersLon).toFloat() * 0.18f
+                    val z = -(((minLat + maxLat) * 0.5 - lat) * 111320.0).toFloat() * 0.18f
+                    val w = ((maxLon - minLon) * metersLon).toFloat() * 0.18f
+                    val d = ((maxLat - minLat) * 111320.0).toFloat() * 0.18f
+                    val tags = item.optJSONObject("tags") ?: org.json.JSONObject()
+                    val levels = tags.optString("building:levels", "").toFloatOrNull()
+                    val heightText = tags.optString("height", "").replace(Regex("[^0-9.]"), "")
+                    val heightMeters = heightText.toFloatOrNull()
+                    val floors = ((heightMeters?.div(3.2f)) ?: levels ?: 3f).coerceIn(1f, 24f)
+                    if (w > 0.25f && d > 0.25f) found.add(RealBuilding(x, z, w.coerceAtMost(18f), d.coerceAtMost(18f), (floors * 0.58f).coerceIn(0.7f, 14f)))
+                    if (found.size >= 100) break
+                }
+                runOnUiThread {
+                    if (found.isEmpty()) {
+                        android.widget.Toast.makeText(this, "No mapped building footprints found nearby.", android.widget.Toast.LENGTH_LONG).show()
+                    } else {
+                        renderer.setRealBuildings(found)
+                        android.widget.Toast.makeText(this, "Loaded ${found.size} OpenStreetMap buildings.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    android.widget.Toast.makeText(this, "Could not load buildings: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -232,6 +330,7 @@ private class MoveJoystick(context: android.content.Context, val onMove: (Float,
 }
 
 private data class ImportedPart(val name: String, val vertices: FloatArray, val color: FloatArray, val width: Float, val height: Float, val depth: Float)
+private data class RealBuilding(val x: Float, val z: Float, val width: Float, val depth: Float, val height: Float)
 
 private data class Block(
     var x: Float, var y: Float, var z: Float, val color: FloatArray,
@@ -304,6 +403,29 @@ private class CityRenderer : GLSurfaceView.Renderer {
             )
             ImportedPart(part.name, vertices, shades[index % shades.size],
                 bx1 - bx0, by1 - by0, bz1 - bz0)
+        }
+    }
+
+    fun setRealBuildings(buildings: List<RealBuilding>) {
+        val palette = arrayOf(floatArrayOf(0.72f,0.75f,0.78f,1f), floatArrayOf(0.82f,0.63f,0.43f,1f), floatArrayOf(0.55f,0.68f,0.73f,1f), floatArrayOf(0.78f,0.78f,0.68f,1f))
+        synchronized(blocks) {
+            blocks.clear()
+            debris.clear()
+            val cell = 0.72f
+            var made = 0
+            for ((index, building) in buildings.withIndex()) {
+                val nx = (building.width / cell).toInt().coerceIn(1, 18)
+                val nz = (building.depth / cell).toInt().coerceIn(1, 18)
+                val ny = (building.height / cell).toInt().coerceIn(1, 20)
+                val color = palette[index % palette.size]
+                for (iy in 0 until ny) for (ix in 0 until nx) for (iz in 0 until nz) {
+                    if (made >= 1800) break
+                    val x = building.x + (ix - (nx - 1) * 0.5f) * cell
+                    val z = building.z + (iz - (nz - 1) * 0.5f) * cell
+                    blocks.add(Block(x, 0.35f + iy * cell, z, color))
+                    made++
+                }
+            }
         }
     }
 
