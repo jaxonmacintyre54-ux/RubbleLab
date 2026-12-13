@@ -334,7 +334,8 @@ private data class RealBuilding(val x: Float, val z: Float, val width: Float, va
 
 private data class Block(
     var x: Float, var y: Float, var z: Float, val color: FloatArray,
-    var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f
+    var stress: Float = 0f, var heat: Float = 0f, var strength: Float = 100f,
+    val mass: Float = 1f, var tension: Float = 0f, var fallVelocity: Float = 0f
 )
 private data class Debris(var x: Float, var y: Float, var z: Float, var vx: Float, var vy: Float, var vz: Float, var life: Float, val color: FloatArray)
 
@@ -362,6 +363,7 @@ private class CityRenderer : GLSurfaceView.Renderer {
     @Volatile private var moveX = 0f
     @Volatile private var moveZ = 0f
     private var lastTime = System.nanoTime()
+    private var structuralTimer = 0f
 
     fun setMove(x: Float, z: Float) { moveX = x; moveZ = z }
 
@@ -439,7 +441,7 @@ private class CityRenderer : GLSurfaceView.Renderer {
 
     fun targetStatus(): String {
         val b = findTarget() ?: return "Aim at a block to inspect it"
-        return "Stress: ${b.stress.toInt()}/100  •  Heat: ${b.heat.toInt()}%  •  Strength: ${b.strength.toInt()}%"
+        return "Mass: ${"%.1f".format(b.mass)}  •  Tension: ${b.tension.toInt()}  •  Stress: ${b.stress.toInt()}  •  Strength: ${b.strength.toInt()}%"
     }
 
     fun look(dx: Float, dy: Float) {
@@ -621,10 +623,11 @@ private class CityRenderer : GLSurfaceView.Renderer {
         synchronized(blocks) {
             blocks.forEach {
                 val glow = (it.heat / 100f).coerceIn(0f, 1f)
+                val loadGlow = ((it.tension - 1f) / 9f).coerceIn(0f, 1f)
                 val tint = floatArrayOf(
-                    (it.color[0] + 0.45f * glow).coerceAtMost(1f),
-                    (it.color[1] * (1f - 0.45f * glow)).coerceAtLeast(0.12f),
-                    (it.color[2] * (1f - 0.75f * glow)).coerceAtLeast(0.08f),
+                    (it.color[0] + 0.55f * glow + 0.42f * loadGlow).coerceAtMost(1f),
+                    (it.color[1] * (1f - 0.45f * glow) * (1f - 0.58f * loadGlow)).coerceAtLeast(0.08f),
+                    (it.color[2] * (1f - 0.75f * glow) * (1f - 0.7f * loadGlow)).coerceAtLeast(0.06f),
                     1f
                 )
                 drawCube(it.x, it.y, it.z, 0.96f, 1f, 0.96f, tint)
@@ -656,29 +659,29 @@ private class CityRenderer : GLSurfaceView.Renderer {
         px += (sin(yr).toFloat() * forward + cos(yr).toFloat() * side) * speed
         pz += (-cos(yr).toFloat() * forward + sin(yr).toFloat() * side) * speed
         synchronized(blocks) {
+            structuralTimer += dt
+            if (structuralTimer >= 0.18f) { recalculateTension(); structuralTimer = 0f }
             val blockIterator = blocks.iterator()
             while (blockIterator.hasNext()) {
                 val b = blockIterator.next()
                 if (b.heat > 0f) {
                     b.heat = (b.heat - 7f * dt).coerceAtLeast(0f)
-                    // Abstract heat gradually weakens the block in this game.
                     b.strength = (b.strength - b.heat * 0.055f * dt).coerceAtLeast(0f)
                     b.stress = (b.stress + b.heat * 0.018f * dt).coerceAtMost(120f)
                 }
-                if (b.stress >= 100f || b.strength <= 0f) {
-                    blockIterator.remove()
-                    repeat(7) {
-                        debris.add(Debris(
-                            b.x + (Math.random().toFloat() - 0.5f) * 0.7f,
-                            b.y + (Math.random().toFloat() - 0.5f) * 0.7f,
-                            b.z + (Math.random().toFloat() - 0.5f) * 0.7f,
-                            (Math.random().toFloat() - 0.5f) * 5f,
-                            Math.random().toFloat() * 4f,
-                            (Math.random().toFloat() - 0.5f) * 5f,
-                            2.5f, b.color.copyOf()
-                        ))
-                    }
+                if (b.tension > 8.5f) b.stress = (b.stress + (b.tension - 8.5f) * 2.8f * dt).coerceAtMost(120f)
+                if (b.stress >= 100f || b.strength <= 0f) { blockIterator.remove(); spawnDebris(b) }
+            }
+            for (b in blocks) {
+                val supported = b.y <= 0.58f || blocks.any { other ->
+                    other !== b && other.y < b.y && b.y - other.y in 0.55f..1.3f &&
+                        kotlin.math.abs(other.x - b.x) < 0.88f && kotlin.math.abs(other.z - b.z) < 0.88f
                 }
+                if (!supported) {
+                    b.fallVelocity = (b.fallVelocity - 9.8f * dt).coerceAtLeast(-14f)
+                    b.y += b.fallVelocity * dt
+                    if (b.y < 0.5f) { b.y = 0.5f; b.fallVelocity = 0f }
+                } else b.fallVelocity = 0f
             }
             val iterator = debris.iterator()
             while (iterator.hasNext()) {
@@ -689,6 +692,33 @@ private class CityRenderer : GLSurfaceView.Renderer {
                 d.life -= dt
                 if (d.life <= 0f) iterator.remove()
             }
+        }
+    }
+
+    private fun recalculateTension() {
+        val ordered = blocks.sortedByDescending { it.y }
+        val loads = HashMap<Block, Float>(ordered.size)
+        for (upper in ordered) {
+            val carried = (loads[upper] ?: 0f) + upper.mass
+            upper.tension = carried
+            val supports = blocks.filter { lower ->
+                lower !== upper && lower.y < upper.y && upper.y - lower.y in 0.55f..1.3f &&
+                    kotlin.math.abs(lower.x - upper.x) < 0.88f && kotlin.math.abs(lower.z - upper.z) < 0.88f
+            }
+            if (supports.isNotEmpty()) {
+                val share = carried / supports.size
+                for (support in supports) loads[support] = (loads[support] ?: 0f) + share
+            }
+        }
+    }
+
+    private fun spawnDebris(b: Block) {
+        repeat(7) {
+            debris.add(Debris(b.x + (Math.random().toFloat() - 0.5f) * 0.7f,
+                b.y + (Math.random().toFloat() - 0.5f) * 0.7f,
+                b.z + (Math.random().toFloat() - 0.5f) * 0.7f,
+                (Math.random().toFloat() - 0.5f) * 5f, Math.random().toFloat() * 4f,
+                (Math.random().toFloat() - 0.5f) * 5f, 2.5f, b.color.copyOf()))
         }
     }
 
