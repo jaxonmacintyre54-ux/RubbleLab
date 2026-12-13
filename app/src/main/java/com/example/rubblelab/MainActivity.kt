@@ -750,9 +750,10 @@ private class CityRenderer : GLSurfaceView.Renderer {
                     if (overlapX <= 0f || overlapY <= 0f || overlapZ <= 0f) continue
 
                     // Resolve along the shallowest overlap axis, like two solid boxes.
-                    val invA = if (a.hasSupport && a.fallVelocity == 0f) 0.12f else 1f
-                    val invB = if (b.hasSupport && b.fallVelocity == 0f) 0.12f else 1f
+                    val invA = if (a.y <= 0.55f) 0f else if (a.hasSupport && a.fallVelocity == 0f) 0.12f else 1f
+                    val invB = if (b.y <= 0.55f) 0f else if (b.hasSupport && b.fallVelocity == 0f) 0.12f else 1f
                     val invSum = invA + invB
+                    if (invSum <= 0f) continue
                     if (overlapY <= overlapX && overlapY <= overlapZ) {
                         val sign = if (dy >= 0f) 1f else -1f
                         val correction = overlapY + 0.001f
