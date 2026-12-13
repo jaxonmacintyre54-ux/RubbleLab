@@ -1,6 +1,9 @@
 package com.example.rubblelab
 
 import android.app.Activity
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -26,11 +29,13 @@ import kotlin.math.sqrt
 
 class MainActivity : Activity() {
     private lateinit var renderer: CityRenderer
+    private lateinit var glView: GLSurfaceView
+    private val modelPickerRequest = 4102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         renderer = CityRenderer()
-        val gl = GLSurfaceView(this).apply {
+        glView = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -51,7 +56,7 @@ class MainActivity : Activity() {
         }
 
         val root = FrameLayout(this)
-        root.addView(gl, FrameLayout.LayoutParams(-1, -1))
+        root.addView(glView, FrameLayout.LayoutParams(-1, -1))
 
         val title = TextView(this).apply {
             text = "RUBBLE LAB  •  SANDBOX"
@@ -89,49 +94,48 @@ class MainActivity : Activity() {
         }
         hudHandler.post(hudUpdate)
 
-        fun control(label: String, x: Int, y: Int, moveX: Float, moveZ: Float) {
-            val b = Button(this).apply {
-                text = label
-                textSize = 11f
-                alpha = 0.82f
-                setOnTouchListener { _, e ->
-                    when (e.action) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> renderer.setMove(moveX, moveZ)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> renderer.setMove(0f, 0f)
-                    }
-                    true
-                }
-            }
-            val p = FrameLayout.LayoutParams(76, 58, Gravity.BOTTOM or Gravity.START)
-            p.leftMargin = x
-            p.bottomMargin = y
-            root.addView(b, p)
-        }
-        control("FORWARD", 86, 126, 0f, 1f)
-        control("BACK", 86, 8, 0f, -1f)
-        control("LEFT", 8, 67, -1f, 0f)
-        control("RIGHT", 164, 67, 1f, 0f)
+        val joystick = MoveJoystick(this) { x, y -> renderer.setMove(x, y) }
+        val joystickParams = FrameLayout.LayoutParams(164, 164, Gravity.BOTTOM or Gravity.START)
+        joystickParams.setMargins(18, 0, 0, 18)
+        root.addView(joystick, joystickParams)
 
-        val pulse = Button(this).apply {
-            text = "STRESS PULSE"
-            textSize = 12f
+        val fire = Button(this).apply {
+            text = "FIRE"
+            textSize = 15f
+            alpha = 0.92f
             setOnClickListener { renderer.pulse() }
         }
-        val pulseParams = FrameLayout.LayoutParams(150, 58, Gravity.BOTTOM or Gravity.END)
-        pulseParams.setMargins(0, 0, 18, 84)
-        root.addView(pulse, pulseParams)
+        val fireParams = FrameLayout.LayoutParams(142, 64, Gravity.BOTTOM or Gravity.END)
+        fireParams.setMargins(0, 0, 18, 94)
+        root.addView(fire, fireParams)
 
         val heat = Button(this).apply {
             text = "HEAT FIELD"
             textSize = 12f
             setOnClickListener { renderer.ignite() }
         }
-        val heatParams = FrameLayout.LayoutParams(150, 58, Gravity.BOTTOM or Gravity.END)
-        heatParams.setMargins(0, 0, 18, 18)
+        val heatParams = FrameLayout.LayoutParams(142, 54, Gravity.BOTTOM or Gravity.END)
+        heatParams.setMargins(0, 0, 18, 24)
         root.addView(heat, heatParams)
 
+        val loadModel = Button(this).apply {
+            text = "LOAD 3D MODEL"
+            textSize = 11f
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "model/gltf-binary"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("model/gltf-binary", "application/octet-stream"))
+                }
+                startActivityForResult(intent, modelPickerRequest)
+            }
+        }
+        val loadParams = FrameLayout.LayoutParams(150, 48, Gravity.TOP or Gravity.END)
+        loadParams.setMargins(0, 62, 12, 0)
+        root.addView(loadModel, loadParams)
+
         val hint = TextView(this).apply {
-            text = "Drag screen to look around  •  Move with pad  •  Pulse breaks nearby blocks"
+            text = "Drag screen to look  •  Drag joystick to move  •  FIRE uses a fictional pulse"
             textSize = 11f
             setTextColor(0xFFFFFFFF.toInt())
             setPadding(12, 8, 12, 8)
@@ -145,7 +149,85 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::renderer.isInitialized) (window.decorView as? View)?.let { }
+        if (::glView.isInitialized) glView.onResume()
+    }
+
+    override fun onPause() {
+        if (::glView.isInitialized) glView.onPause()
+        super.onPause()
+    }
+
+    @Deprecated("Deprecated in Android, retained for broad device compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == modelPickerRequest && resultCode == RESULT_OK && data?.data != null) {
+            val uri = data.data!!
+            Thread {
+                try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalArgumentException("Could not read that file.")
+                    val meshes = GlbLoader.load(bytes)
+                    runOnUiThread {
+                        renderer.setImportedModel(meshes)
+                        android.widget.Toast.makeText(this, "3D model loaded!", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        android.widget.Toast.makeText(this, "Could not load GLB: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
+}
+
+private class MoveJoystick(context: android.content.Context, val onMove: (Float, Float) -> Unit) : View(context) {
+    private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x77445566 }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFE4EDF5.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF43A5E8.toInt() }
+    private var dx = 0f
+    private var dy = 0f
+    private var active = false
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = minOf(width, height) * 0.43f
+        canvas.drawCircle(cx, cy, radius, basePaint)
+        canvas.drawCircle(cx, cy, radius, ringPaint)
+        canvas.drawCircle(cx + dx * radius, cy + dy * radius, radius * 0.34f, knobPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val radius = minOf(width, height) * 0.43f
+        when (event.action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                active = true
+                var x = (event.x - width / 2f) / radius
+                var y = (event.y - height / 2f) / radius
+                val length = kotlin.math.sqrt(x * x + y * y)
+                if (length > 1f) { x /= length; y /= length }
+                dx = x
+                dy = y
+                onMove(dx, -dy)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                active = false
+                dx = 0f
+                dy = 0f
+                onMove(0f, 0f)
+                invalidate()
+                return true
+            }
+        }
+        return true
     }
 }
 
@@ -168,6 +250,7 @@ private class CityRenderer : GLSurfaceView.Renderer {
     private lateinit var cube: FloatBuffer
     private val blocks = mutableListOf<Block>()
     private val debris = mutableListOf<Debris>()
+    @Volatile private var importedMeshes: List<FloatArray> = emptyList()
     private var width = 1
     private var height = 1
     private var px = 0f
@@ -180,6 +263,22 @@ private class CityRenderer : GLSurfaceView.Renderer {
     private var lastTime = System.nanoTime()
 
     fun setMove(x: Float, z: Float) { moveX = x; moveZ = z }
+
+    fun setImportedModel(meshes: List<FloatArray>) {
+        val all = meshes.flatMap { it.asIterable() }
+        if (all.isEmpty()) return
+        val minX = all.filterIndexed { i, _ -> i % 3 == 0 }.minOrNull() ?: 0f
+        val maxX = all.filterIndexed { i, _ -> i % 3 == 0 }.maxOrNull() ?: 1f
+        val minY = all.filterIndexed { i, _ -> i % 3 == 1 }.minOrNull() ?: 0f
+        val maxY = all.filterIndexed { i, _ -> i % 3 == 1 }.maxOrNull() ?: 1f
+        val minZ = all.filterIndexed { i, _ -> i % 3 == 2 }.minOrNull() ?: 0f
+        val maxZ = all.filterIndexed { i, _ -> i % 3 == 2 }.maxOrNull() ?: 1f
+        val scale = 7f / maxOf(maxX - minX, maxY - minY, maxZ - minZ, 0.001f)
+        val cx = (minX + maxX) * 0.5f; val cy = (minY + maxY) * 0.5f; val cz = (minZ + maxZ) * 0.5f
+        importedMeshes = meshes.map { mesh ->
+            FloatArray(mesh.size) { i -> when (i % 3) { 0 -> (mesh[i] - cx) * scale; 1 -> (mesh[i] - cy) * scale; else -> (mesh[i] - cz) * scale } }
+        }
+    }
 
     fun targetStatus(): String {
         val b = findTarget() ?: return "Aim at a block to inspect it"
@@ -375,6 +474,20 @@ private class CityRenderer : GLSurfaceView.Renderer {
             }
             debris.forEach { drawCube(it.x, it.y, it.z, 0.28f, 0.28f, 0.28f, it.color) }
         }
+        importedMeshes.forEach { drawImportedMesh(it) }
+    }
+
+    private fun drawImportedMesh(vertices: FloatArray) {
+        val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        buffer.put(vertices).position(0)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, 0f, 0.05f, -7f)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(matrixHandle, 1, false, mvp, 0)
+        GLES20.glUniform4fv(colorHandle, 1, floatArrayOf(0.72f, 0.76f, 0.82f, 1f), 0)
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertices.size / 3)
     }
 
     private fun update(dt: Float) {
